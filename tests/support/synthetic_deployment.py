@@ -194,7 +194,7 @@ async def scenario():
                 self.overlap_started = asyncio.Event()
                 self.overlap_succeeded = asyncio.Event()
 
-            def start(self, probes):
+            def start(self, probes, *, timeouts=None):
                 probe = probes["checkpointer"]
 
                 async def observe():
@@ -205,7 +205,7 @@ async def scenario():
                     if overlap:
                         self.overlap_succeeded.set()
 
-                super().start({**probes, "checkpointer": observe})
+                super().start({**probes, "checkpointer": observe}, timeouts=timeouts)
 
         async def overlap_checkpointer_probe():
             readiness = app.state.readiness
