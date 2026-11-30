@@ -58,6 +58,7 @@ logger = setup_logger(__name__)
 # 组装应用、完成启动检查、注册 API、托管 frontend/dist
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 FRONTEND_INDEX = FRONTEND_DIST / "index.html"
+_LLM_PROBE_TIMEOUT = 8.0
 
 
 async def verify_llm_model() -> None:
@@ -67,7 +68,9 @@ async def verify_llm_model() -> None:
     endpoint = f"{llm_base_url.rstrip('/')}/models"
 
     payload_bytes = bytearray()
-    async with asyncio.timeout(2.5), httpx.AsyncClient(timeout=2) as client:
+    async with asyncio.timeout(_LLM_PROBE_TIMEOUT), httpx.AsyncClient(
+        timeout=_LLM_PROBE_TIMEOUT
+    ) as client:
         async with client.stream(
             "GET", endpoint, headers={"Authorization": f"Bearer {llm_api_key}"}
         ) as response:
@@ -168,7 +171,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 "redis": probe_redis,
                 "chroma": probe_chroma,
                 "llm": verify_llm_model,
-            })
+            }, timeouts={"llm": _LLM_PROBE_TIMEOUT})
             drain.push_async_callback(monitor.stop)
             logger.info("Application startup complete")
             yield

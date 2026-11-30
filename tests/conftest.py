@@ -12,6 +12,7 @@ os.environ.update(
     {
         "POSTGRESQL_URL": "postgresql+asyncpg://test:test@127.0.0.1:1/medevidence_test",
         "REDIS_URL": "redis://127.0.0.1:1/0",
+        "DATA_ROOT": _runtime.name,
         "CHROMA_PERSIST_DIRECTORY": str(Path(_runtime.name) / "chroma"),
         "CHROMA_COLLECTION_NAME": "isolated_tests",
         "JWT_SECRET_KEY": "isolated-tests-only-" * 3,

@@ -21,21 +21,25 @@ class Readiness:
         self.samples: dict[str, tuple[str, float]] = {}
         self.tasks: list[asyncio.Task[None]] = []
 
-    def start(self, probes: Mapping[str, Probe]) -> None:
+    def start(
+        self, probes: Mapping[str, Probe], *, timeouts: Mapping[str, float] | None = None
+    ) -> None:
+        budgets = timeouts or {}
         self.samples = dict.fromkeys(probes, ("starting", monotonic()))
         self.phase = "running"
         self.tasks = [
-            asyncio.create_task(self._monitor(name, probe)) for name, probe in probes.items()
+            asyncio.create_task(self._monitor(name, probe, budgets.get(name, self.timeout)))
+            for name, probe in probes.items()
         ]
 
-    async def _monitor(self, name: str, probe: Probe) -> None:
+    async def _monitor(self, name: str, probe: Probe, timeout: float) -> None:
         async def perform() -> None:
             await probe()
 
         while True:
             task = asyncio.create_task(perform())
             try:
-                done, _ = await asyncio.wait({task}, timeout=self.timeout)
+                done, _ = await asyncio.wait({task}, timeout=timeout)
                 if not done:
                     self.samples[name] = ("unavailable", monotonic())
                 try:

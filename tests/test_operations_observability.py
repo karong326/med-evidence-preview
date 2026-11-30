@@ -72,6 +72,48 @@ def test_readiness_refuses_a_previous_success_when_samples_age(monkeypatch):
     asyncio.run(run())
 
 
+def test_budget_override_applies_only_to_remote_model_probe():
+    from med_evidence_agentic_rag.services.health import Readiness
+
+    async def run():
+        monitor = Readiness(interval=10, timeout=0.03)
+        allow_probe = asyncio.Event()
+
+        async def probe():
+            await allow_probe.wait()
+
+        monitor.start({"redis": probe, "llm": probe}, timeouts={"llm": 0.8})
+        try:
+            async with asyncio.timeout(0.5):
+                while monitor.snapshot()["services"]["redis"] != "unavailable":
+                    await asyncio.sleep(0.005)
+                assert monitor.snapshot()["services"]["llm"] == "starting"
+                allow_probe.set()
+                while monitor.snapshot()["services"]["llm"] != "ready":
+                    await asyncio.sleep(0.005)
+            assert monitor.snapshot()["services"]["redis"] == "unavailable"
+        finally:
+            allow_probe.set()
+            await monitor.stop()
+
+    asyncio.run(run())
+
+
+def test_inventory_probe_accepts_delayed_valid_model(monkeypatch):
+    from med_evidence_agentic_rag.api import app
+
+    async def inventory(_):
+        await asyncio.sleep(3.1)
+        return httpx.Response(200, json={"data": [{"id": "test-model"}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(inventory))
+    monkeypatch.setattr(app, "llm_model_name", "test-model")
+    monkeypatch.setattr(app, "llm_base_url", "http://fixture.invalid")
+    monkeypatch.setattr(app, "llm_api_key", "test-key")
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: client)
+    asyncio.run(app.verify_llm_model())
+
+
 def test_http_telemetry_uses_only_route_templates_and_safe_ids():
     from med_evidence_agentic_rag.services.telemetry import RequestTelemetry, Telemetry
 
