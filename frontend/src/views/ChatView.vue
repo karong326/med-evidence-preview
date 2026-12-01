@@ -186,7 +186,9 @@ async function sendQuestion() {
     await streamAsk({ question: text, conversation_id: id }, async (event) => {
       // evidence、trace、answer 和 error 是后端约定的四类增量事件。
       if (event.type === "evidence") {
-        const evidence = event.evidences.map((item) => ({ ...item, query: event.query }))
+        const evidence = event.evidences.map((item) => ({
+          ...item, query: item.query ?? event.query,
+        }))
         draft.evidence_snapshot.push(...evidence)
         currentEvidences.value.push(...evidence)
         const panelState = evidencePanelState(rightOpen.value, activeTab.value)

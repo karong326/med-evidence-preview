@@ -12,6 +12,8 @@ from uuid import UUID
 
 import httpx
 
+from med_evidence_agentic_rag.utils.citations import INLINE_REFERENCE_PATTERN
+
 from .schemas import Case, Observation, fingerprint
 
 if TYPE_CHECKING:
@@ -108,7 +110,8 @@ class RetrievalAdapter:
                            evidence_keys=[evidence_key(e.source, e.content)
                                           for e in result.evidences],
                            evidence_contexts=[e.content for e in result.evidences],
-                           citation_ids=[e.citation_id for e in result.evidences])
+                           citation_ids=[e.citation_id for e in result.evidences],
+                           citation_contexts={e.citation_id: e.content for e in result.evidences})
 
 
 class HTTPAgentAdapter:
@@ -221,13 +224,18 @@ class HTTPAgentAdapter:
                             result.ttft_seconds = perf_counter() - start
                     elif kind == 'evidence':
                         for evidence in event['evidences']:
-                            key = evidence_key(evidence['source'], evidence['content'])
                             citation = evidence['citation_id']
-                            if citation in result.citation_ids:
+                            content = evidence['content']
+                            if citation in result.citation_contexts:
+                                if result.citation_contexts[citation] != content:
+                                    raise ValueError('conflicting evidence for citation')
                                 continue
-                            result.evidence_keys.append(key)
-                            result.evidence_contexts.append(evidence['content'])
                             result.citation_ids.append(citation)
+                            result.citation_contexts[citation] = content
+                            if event.get('reused') is not True:
+                                key = evidence_key(evidence['source'], content)
+                                result.evidence_keys.append(key)
+                                result.evidence_contexts.append(content)
                     elif kind == 'trace':
                         trace = event['trace']
                         if trace.get('kind') in ('question_received', 'tool_call'):
@@ -270,5 +278,5 @@ class HTTPAgentAdapter:
         result.answer = ''.join(parts) if parts else None
         # Streaming agent has no fixed k; only observed ranks can be scored.
         result.retrieval_depth = len(result.evidence_keys)
-        result.cited_ids = re.findall(r'\[([A-Za-z0-9][\w.-]*)\]', result.answer or '')
+        result.cited_ids = INLINE_REFERENCE_PATTERN.findall(result.answer or '')
         return Observation.model_validate(result.model_dump())

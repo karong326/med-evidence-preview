@@ -45,7 +45,7 @@ def test_runner_privacy_repeats_comparison_and_gate():
     assert 'private answer' not in json.dumps(report)
     assert report['tags']['synthetic']['hit@1'] == 1
     assert compare(report, report)['delta']['hit@1'] == 0
-    assert gate(report, {'hit@1': 1}) == []
+    assert gate(report, {'hit@1': 1}, min_scored_cases={'hit@1': 1}) == []
     assert gate(report, {'missing': 0})
     changed = dict(report, dataset_fingerprint='0' * 64)
     with pytest.raises(ValueError, match='comparable'):
@@ -104,7 +104,8 @@ def test_gate_fails_incomplete_runs_unless_explicitly_allowed():
                     Observation(id='b', error='agent')]
     report = asyncio.run(run(cases, ReplayAdapter(observations), RunConfig(ks=[1])))
     assert 'error_rate' in gate(report, {'hit@1': 1})
-    assert gate(report, {'hit@1': 1}, {'error_rate': 0.5}) == []
+    assert gate(report, {'hit@1': 1}, {'error_rate': 0.5},
+                min_scored_cases={'hit@1': 1}) == []
     report['aggregate']['hit@1'] = 2.0
     with pytest.raises(ValueError):
         gate(report, {'hit@1': 1})
@@ -145,3 +146,24 @@ def test_gate_rejects_reports_whose_summaries_or_metadata_contradict_rows(tamper
         gate(report, {'hit@1': 0})
     with pytest.raises(ValueError):
         compare(genuine, report)
+
+def test_gate_requires_distinct_scored_cases_and_checks_the_selected_tag():
+    cases = [
+        Case(id="one", query="first", relevant_evidence_keys=["key"], tags=["rare"]),
+        Case(id="two", query="second", relevant_evidence_keys=["key"], tags=["common"]),
+        Case(id="three", query="unscorable", tags=["rare"]),
+    ]
+    adapter = ReplayAdapter([
+        Observation(id=case.id, evidence_keys=["key"], retrieval_depth=3) for case in cases
+    ])
+    report = asyncio.run(run(cases, adapter, RunConfig(ks=[3], repeats=5)))
+    assert report["tags"]["rare"]["hit@3"] == 1
+    assert report["tags"]["rare"]["hit@3_scored_count"] == 5
+    assert gate(report, {"hit@3": 1}) == ["hit@3_scored_cases"]
+    assert gate(report, {"hit@3": 1}, min_scored_cases={"hit@3": 2}) == []
+    assert gate(report, {"hit@3": 1}, min_scored_cases={"hit@3": 2}, tag="rare") == [
+        "hit@3_scored_cases"
+    ]
+    assert gate(report, {"hit@3": 1}, min_scored_cases={"hit@3": 1}, tag="unknown") == [
+        "tag:unknown"
+    ]

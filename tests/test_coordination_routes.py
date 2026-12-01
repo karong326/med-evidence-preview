@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import io
+import json
 import sys
 import threading
 from pathlib import Path
@@ -271,3 +272,59 @@ def test_interrupted_index_keeps_intent_until_compensation_finishes(
             assert vectors == set()
 
     asyncio.run(run())
+
+def test_followup_http_stream_and_history_keep_only_same_conversation_evidence(
+    chat, email_sessions, monkeypatch,
+):
+    from med_evidence_agentic_rag.persistence import conversations
+    from med_evidence_agentic_rag.persistence.postgres_tables import ChatTurn, Conversation, User
+
+    owner = AuthenticatedUser(uuid4(), "owner@example.org")
+    other = AuthenticatedUser(uuid4(), "other@example.org")
+    conversation, foreign = uuid4(), uuid4()
+    cited = {"citation_id": "01-A.1", "source": "demo", "content": "owned passage"}
+    wrong = {"citation_id": "01-A.9", "source": "demo", "content": "foreign passage"}
+
+    async def seed():
+        async with email_sessions.begin() as session:
+            session.add_all([User(id=user.id, email=user.email) for user in (owner, other)])
+            await session.flush()
+            session.add_all([
+                Conversation(id=conversation, user_id=owner.id),
+                Conversation(id=foreign, user_id=other.id),
+            ])
+            await session.flush()
+            session.add_all([
+                ChatTurn(conversation_id=conversation, question="initial", turn_number=1,
+                         status="completed", evidence_snapshot=[cited]),
+                ChatTurn(conversation_id=conversation, question="failed", turn_number=2,
+                         status="failed", evidence_snapshot=[{
+                             "citation_id": "02-A.2", "source": "demo", "content": "failed passage"
+                         }]),
+                ChatTurn(conversation_id=foreign, question="foreign", turn_number=1,
+                         status="completed", evidence_snapshot=[wrong]),
+            ])
+
+    async def source(*args, **kwargs):
+        yield {"type": "answer", "content": "Follow-up [01-A.1], [01-A.9], [02-A.2]"}
+        yield {"type": "done"}
+
+    asyncio.run(seed())
+    monkeypatch.setattr(conversations, "AsyncSessionLocal", email_sessions)
+    for name in ("get_owned_conversation", "list_recent_completed_turns", "create_chat_turn"):
+        monkeypatch.setattr(chat, name, getattr(conversations, name))
+    monkeypatch.setattr(chat, "stream_chat", source)
+    app = FastAPI()
+    app.include_router(chat.chat_router)
+    app.dependency_overrides[require_user] = lambda: owner
+    with TestClient(app) as client:
+        response = client.post("/api/ask", json={
+            "conversation_id": str(conversation), "question": "Follow-up",
+        })
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-2] == {"type": "evidence", "evidences": [cited], "reused": True}
+    assert events[-1]["type"] == "done"
+    stored = asyncio.run(conversations.list_chat_turns(owner.id, conversation))
+    assert stored[-1].status == "completed"
+    assert stored[-1].evidence_snapshot == [cited]

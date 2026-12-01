@@ -249,15 +249,35 @@ def compare(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]
 
 
 def gate(report: dict[str, Any], minimum: dict[str, float],
-         maximum: dict[str, float] | None = None) -> list[str]:
+         maximum: dict[str, float] | None = None, *,
+         min_scored_cases: dict[str, int] | None = None, tag: str | None = None) -> list[str]:
     validate_report(report)
-    failures: list[str] = []
     upper_bounds = {'error_rate': 0.0, **(maximum or {})}
+    coverage = min_scored_cases or {}
+    if any(not math.isfinite(v) for bounds in (minimum, upper_bounds) for v in bounds.values()):
+        raise ValueError('nonfinite threshold')
+    if any(type(v) is not int or v < 1 for v in coverage.values()):
+        raise ValueError('coverage thresholds must be positive integers')
+    if tag is not None and tag not in report['tags']:
+        return [f'tag:{tag}']
+
+    summary = report['aggregate'] if tag is None else report['tags'][tag]
+    rows = [row for row in report['cases'] if tag is None or tag in row['tags']]
+    repeats = report['metadata']['config']['repeats']
+    failures: list[str] = []
     for bounds, is_min in ((minimum, True), (upper_bounds, False)):
         for name, threshold in bounds.items():
-            if not math.isfinite(threshold):
-                raise ValueError('nonfinite threshold')
-            value = report['aggregate'].get(name)
+            value = summary.get(name)
             if value is None or (value < threshold if is_min else value > threshold):
                 failures.append(name)
+            if name + '_scored_count' in summary and name not in coverage:
+                failures.append(name + '_scored_cases')
+
+    for name, threshold in coverage.items():
+        scored: dict[str, int] = {}
+        for row in rows:
+            if row['error'] is None and row['metrics'].get(name) is not None:
+                scored[row['id']] = scored.get(row['id'], 0) + 1
+        if sum(count == repeats for count in scored.values()) < threshold:
+            failures.append(name + '_scored_cases')
     return sorted(set(failures))

@@ -10,7 +10,7 @@ import pytest
 from med_evidence_agentic_rag.services.chat_stream import encode_chat_stream
 
 
-def run_stream(events, *, error=None, save_error=None):
+def run_stream(events, *, error=None, save_error=None, turn_number_override=1, **stream_options):
     complete = AsyncMock(side_effect=save_error)
     failed = AsyncMock()
 
@@ -30,10 +30,11 @@ def run_stream(events, *, error=None, save_error=None):
                 object(),
                 "test question",
                 uuid4(),
-                1,
+                turn_number_override,
                 stream_chat=source,
                 complete_chat_turn=complete,
                 mark_chat_turn_failed=failed,
+                **stream_options,
             )
         ]
 
@@ -84,3 +85,24 @@ def test_failed_persistence_suppresses_success_event():
     assert out[-1]["code"] == "persistence_error"
     assert not any(e["type"] == "done" for e in out)
     failed.assert_awaited_once()
+
+def test_followup_restores_only_cited_history_in_stream_and_storage():
+    original = {"citation_id": "01-A.1", "content": "prior passage", "source": "demo"}
+    unused = {"citation_id": "01-A.2", "content": "uncited", "source": "demo"}
+    current = {"citation_id": "02-A.1", "content": "current", "source": "demo"}
+    lookup = AsyncMock(return_value=[original, unused])
+    events, complete, failed = run_stream(
+        [
+            {"type": "answer", "content": "See [01-A."},
+            {"type": "answer", "content": "1], [02-A.1] and [01-Z.9]."},
+            {"type": "evidence", "evidences": [current]},
+            {"type": "done"},
+        ],
+        turn_number_override=2,
+        load_cited_history=lookup,
+    )
+    assert lookup.await_args.args[0] == {1}
+    assert events[-2] == {"type": "evidence", "evidences": [original], "reused": True}
+    assert events[-1]["type"] == "done"
+    assert complete.await_args.kwargs["evidence_snapshot"] == [current, original]
+    failed.assert_not_awaited()

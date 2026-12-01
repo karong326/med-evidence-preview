@@ -201,10 +201,12 @@ Alembic schema 版本不会恢复业务数据或已发生的外发操作。
 python -m med_evidence_agentic_rag.evaluation validate --dataset $Dataset --results $Observations
 python -m med_evidence_agentic_rag.evaluation replay --dataset $Dataset --results $Observations --output $Report --k 1 3 --judge reference
 python -m med_evidence_agentic_rag.evaluation compare --baseline $Baseline --current $Report --output $Comparison
-python -m med_evidence_agentic_rag.evaluation gate --report $Report --minimum "hit@3=$MinimumHitAt3" --maximum error_rate=0
+python -m med_evidence_agentic_rag.evaluation gate --report $Report --minimum "hit@3=$MinimumHitAt3" --min-scored-cases "hit@3=$MinimumScoredCases" --maximum error_rate=0
 ```
 
 上述路径和门禁阈值由使用者设置，输出文件必须尚不存在。
+质量指标的分数门槛必须与同指标的 `--min-scored-cases` 搭配。只有同一用例的每次重复
+均成功且产生该指标分数时，才计为一个独立用例。加 `--tag` 可对指定标签单独执行门禁。
 生产检索使用 `run --adapter retrieval --allow-live --user-id ...`，默认接入混合检索和重排；
 `--retrieval-mode dense` 用于显式比较 Dense 路径。
 HTTP 流程使用 `run --adapter http --allow-live --base-url ...`，令牌从 `EVAL_AGENT_TOKEN` 读取，
@@ -215,6 +217,13 @@ HTTP 流程使用 `run --adapter http --allow-live --base-url ...`，令牌从 `
 远程判分须同时指定 `--judge remote --allow-remote-judge --judge-url ... --judge-model ...`，
 密钥从 `EVAL_JUDGE_API_KEY` 读取；该操作会向指定服务发送评估文本。
 正确性判分需要参考答案，忠实性判分需要实际证据上下文；未知值不补成分数。
+
+主张级引用评测使用 `--judge claims`，同样需要显式允许并配置远程判分服务。
+HTTP 适配器采集编号和原文；回放输入通过 `citation_contexts` 显式提供编号到原文的映射。
+评审按句及带引用的分句识别事实主张，只能使用该句或分句实际引用的原文。
+报告记录支持、矛盾、证据不足及数字错误、条件遗漏、错引等比率；
+判为支持或矛盾的主张必须附可核对的原文片段。分数可用 `claim_support` 配置门禁。
+主张识别和语义判分依赖所选模型，评审结果可用人工标注的外部样本校准。
 
 可配置重复次数、并发和超时，聚合延迟、首字耗时、错误率及服务实际提供的 token/费用。
 默认报告不保存完整问题、回答和证据正文；`--include-private-text` 需显式开启。

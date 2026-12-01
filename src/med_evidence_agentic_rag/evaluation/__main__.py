@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from .adapters import HTTPAgentAdapter, ReplayAdapter, RetrievalAdapter
-from .judges import ReferenceJudge, RemoteJudge
+from .judges import ClaimJudge, ReferenceJudge, RemoteJudge
 from .runner import compare, gate, run
 from .schemas import Case, Observation, RunConfig, load_jsonl
 
@@ -19,13 +19,13 @@ def _write(path: Path, value: object) -> None:
         output.write('\n')
 
 
-def _bounds(values: list[str]) -> dict[str, float]:
-    result: dict[str, float] = {}
+def _bounds[T: (float, int)](values: list[str], parse: type[T]) -> dict[str, T]:
+    result: dict[str, T] = {}
     for value in values:
         key, number = value.split('=', 1)
         if key in result or not key:
             raise ValueError('duplicate or empty threshold')
-        result[key] = float(number)
+        result[key] = parse(number)
     return result
 
 
@@ -45,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument('--timeout', type=float, default=60)
         command.add_argument('--corpus-version', default='unspecified')
         command.add_argument('--include-private-text', action='store_true')
-        command.add_argument('--judge', choices=['none', 'reference', 'remote'], default='none')
+        command.add_argument('--judge', choices=['none', 'reference', 'remote', 'claims'],
+                             default='none')
         command.add_argument('--allow-remote-judge', action='store_true')
         command.add_argument('--judge-url')
         command.add_argument('--judge-model')
@@ -67,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     quality.add_argument('--report', type=Path, required=True)
     quality.add_argument('--minimum', action='append', default=[])
     quality.add_argument('--maximum', action='append', default=[])
+    quality.add_argument('--min-scored-cases', action='append', default=[],
+                         metavar='METRIC=COUNT', help='minimum distinct fully scored cases')
+    quality.add_argument('--tag', help='apply all thresholds to this tag only')
     args = parser.parse_args(argv)
     try:
         if args.command == 'validate':
@@ -82,10 +86,11 @@ def main(argv: list[str] | None = None) -> int:
                                         json.loads(args.current.read_text(encoding='utf-8'))))
             return 0
         if args.command == 'gate':
-            if not args.minimum and not args.maximum:
+            if not args.minimum and not args.maximum and not args.min_scored_cases:
                 raise ValueError('at least one explicit threshold required')
             failures = gate(json.loads(args.report.read_text(encoding='utf-8')),
-                            _bounds(args.minimum), _bounds(args.maximum))
+                            _bounds(args.minimum, float), _bounds(args.maximum, float),
+                            min_scored_cases=_bounds(args.min_scored_cases, int), tag=args.tag)
             print(json.dumps({'passed': not failures, 'failed_metrics': failures}))
             return 1 if failures else 0
         cases = load_jsonl(args.dataset, Case)
@@ -106,12 +111,13 @@ def main(argv: list[str] | None = None) -> int:
         judge = None
         if args.judge == 'reference':
             judge = ReferenceJudge()
-        elif args.judge == 'remote':
+        elif args.judge in ('remote', 'claims'):
             if not args.judge_url or not args.judge_model:
                 raise ValueError('judge-url and judge-model required')
-            judge = RemoteJudge(args.judge_url, args.judge_model,
-                                os.environ.get('EVAL_JUDGE_API_KEY', ''),
-                                allow_remote=args.allow_remote_judge)
+            judge_type = ClaimJudge if args.judge == 'claims' else RemoteJudge
+            judge = judge_type(args.judge_url, args.judge_model,
+                               os.environ.get('EVAL_JUDGE_API_KEY', ''),
+                               allow_remote=args.allow_remote_judge)
         if args.output.exists():
             raise ValueError('output already exists')
         report = asyncio.run(run(cases, adapter, config, judge))

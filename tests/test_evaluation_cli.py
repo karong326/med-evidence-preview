@@ -21,7 +21,9 @@ def test_cli_replay_validate_compare_and_fail_closed_gate(tmp_path):
     assert 'synthetic private text' not in output.read_text(encoding='utf-8')
     assert main(['compare', '--baseline', str(output), '--current', str(output),
                  '--output', str(comparison)]) == 0
-    assert main(['gate', '--report', str(output), '--minimum', 'hit@1=1']) == 0
+    assert main(['gate', '--report', str(output), '--minimum', 'hit@1=1']) == 1
+    assert main(['gate', '--report', str(output), '--minimum', 'hit@1=1',
+                 '--min-scored-cases', 'hit@1=1']) == 0
     assert main(['gate', '--report', str(output), '--minimum', 'hit@10=1']) == 1
     assert main(['gate', '--report', str(output)]) == 2
     assert main(['gate', '--report', str(output), '--minimum', 'hit@1=nan']) == 2

@@ -50,6 +50,8 @@ def test_http_ndjson_partial_evidence_and_cleanup(terminal, error):
         events = [{'type': 'answer', 'content': 'partial [E1]'},
                   {'type': 'evidence', 'evidences': [
                       {'source': 's', 'content': 'c', 'citation_id': 'E1'}]},
+                  {'type': 'evidence', 'reused': True, 'evidences': [
+                      {'source': 'old', 'content': 'prior', 'citation_id': '01-A.1'}]},
                   {'type': 'trace', 'trace': {'kind': 'tool_call',
                                             'detail': '原生名称：search_knowledge'}}]
         if terminal:
@@ -69,6 +71,8 @@ def test_http_ndjson_partial_evidence_and_cleanup(terminal, error):
     assert result.tools == (['search_knowledge'] if terminal == 'done' else None)
     assert result.evidence_contexts == ['c']
     assert result.ttft_seconds is not None
+    assert result.citation_contexts == {'E1': 'c', '01-A.1': 'prior'}
+    assert result.retrieval_depth == 1
     assert requests[-1][0] == 'DELETE'
 
 

@@ -10,6 +10,7 @@ from uuid import UUID
 from langgraph.errors import GraphRecursionError
 
 from med_evidence_agentic_rag.services.telemetry import telemetry
+from med_evidence_agentic_rag.utils.citations import CITATION_PATTERN
 from med_evidence_agentic_rag.utils.config import agent_turn_deadline_seconds
 from med_evidence_agentic_rag.utils.logger import setup_logger
 
@@ -117,6 +118,7 @@ async def encode_chat_stream(
     stream_chat: Callable[..., AsyncIterator[dict[str, object]]],
     complete_chat_turn: Callable[..., Awaitable[object]],
     mark_chat_turn_failed: Callable[..., Awaitable[object]],
+    load_cited_history: Callable[[set[int]], Awaitable[list[dict[str, object]]]] | None = None,
     context_trace: str | None = None,
     deadline: StreamDeadline | None = None,
 ) -> AsyncGenerator[str, None]:
@@ -220,10 +222,27 @@ async def encode_chat_stream(
             if event_type == "done":
                 try:
                     async with asyncio.timeout_at(deadline.expires_at):
+                        answer = "".join(answers)
+                        restored: list[dict[str, object]] = []
+                        if load_cited_history is not None:
+                            current_ids = {str(item.get("citation_id")) for item in evidences}
+                            missing = {
+                                f"{number}-{suffix}": int(number)
+                                for number, suffix in CITATION_PATTERN.findall(answer)
+                                if len(number) <= max(2, len(str(turn_number)))
+                                and 0 < int(number) < turn_number
+                                and f"{number}-{suffix}" not in current_ids
+                            }
+                            if missing:
+                                for item in await load_cited_history(set(missing.values())):
+                                    citation = str(item.get("citation_id"))
+                                    if citation in missing:
+                                        restored.append(item)
+                                        missing.pop(citation)
                         await complete_chat_turn(
                             turn_id,
-                            "".join(answers),
-                            evidence_snapshot=evidences or None,
+                            answer,
+                            evidence_snapshot=(evidences + restored) or None,
                             execution_trace=traces or None,
                         )
                 except TimeoutError:
@@ -237,6 +256,9 @@ async def encode_chat_stream(
                         yield json.dumps(failure_event, ensure_ascii=False) + "\n"
                     return
                 terminal = True
+                if restored:
+                    restored_event = {"type": "evidence", "evidences": restored, "reused": True}
+                    yield json.dumps(restored_event, ensure_ascii=False) + "\n"
                 yield json.dumps(event, ensure_ascii=False) + "\n"
                 return
             yield json.dumps(event, ensure_ascii=False) + "\n"

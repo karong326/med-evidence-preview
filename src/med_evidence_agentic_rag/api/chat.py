@@ -26,6 +26,7 @@ from med_evidence_agentic_rag.persistence.conversations import (
     create_chat_turn,
     get_latest_failed_turn,
     get_owned_conversation,
+    list_completed_turn_evidence,
     list_recent_completed_turns,
     mark_chat_turn_failed,
 )
@@ -140,6 +141,11 @@ async def ask(
                 ),
             )
 
+        async def load_cited_history(turn_numbers: set[int]) -> list[dict[str, object]]:
+            return await list_completed_turn_evidence(
+                current_user.id, request_body.conversation_id, turn_numbers,
+            )
+
         # 8. 返回流式响应：
         return LeasedStreamingResponse(
             encode_chat_stream(
@@ -153,6 +159,7 @@ async def ask(
                 stream_chat=stream_chat,
                 complete_chat_turn=complete_chat_turn,
                 mark_chat_turn_failed=mark_chat_turn_failed,
+                load_cited_history=load_cited_history,
                 context_trace=context_trace,
                 deadline=deadline,
             ),

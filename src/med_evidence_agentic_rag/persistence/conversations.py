@@ -9,6 +9,7 @@
 
 import hashlib
 from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -237,6 +238,34 @@ async def list_recent_completed_turns(
             .limit(limit)
         )
         return list(reversed(list(result)))
+
+
+async def list_completed_turn_evidence(
+    user_id: UUID, conversation_id: UUID, turn_numbers: set[int],
+) -> list[dict[str, object]]:
+    """Read evidence only from the requested completed turns of the owned conversation."""
+    async with AsyncSessionLocal() as session:
+        snapshots = await session.execute(
+            select(ChatTurn.turn_number, ChatTurn.evidence_snapshot)
+            .join(Conversation, Conversation.id == ChatTurn.conversation_id)
+            .where(
+                Conversation.user_id == user_id,
+                ChatTurn.conversation_id == conversation_id,
+                ChatTurn.status == "completed",
+                ChatTurn.turn_number.in_(turn_numbers),
+            )
+        )
+        # A snapshot may itself carry borrowed evidence. Read only original entries.
+        evidence: list[dict[str, object]] = []
+        for number, snapshot in snapshots:
+            if not isinstance(snapshot, list):
+                continue
+            for raw in cast(list[object], snapshot):
+                if isinstance(raw, dict):
+                    item = cast(dict[str, object], raw)
+                    if str(item.get("citation_id")).startswith(f"{number:02d}-"):
+                        evidence.append(item)
+        return evidence
 
 
 async def list_chat_turns(user_id: UUID, conversation_id: UUID) -> list[ChatTurn] | None:

@@ -47,6 +47,7 @@ class Observation(StrictModel):
     # Largest rank cutoff actually requested, even if an exhausted corpus returned fewer hits.
     retrieval_depth: int = Field(default=0, ge=0)
     citation_ids: list[Text] = Field(default_factory=list)
+    citation_contexts: dict[Text, Text] = Field(default_factory=dict)
     cited_ids: list[Text] = Field(default_factory=list)
     tools: list[Text] | None = None
     effect_counts: dict[Text, Annotated[int, Field(ge=0)] | None] = Field(default_factory=dict)
@@ -63,6 +64,8 @@ class Observation(StrictModel):
             raise ValueError('evidence exceeds declared retrieval depth')
         if len(self.citation_ids) != len(set(self.citation_ids)):
             raise ValueError('duplicate citation IDs')
+        if self.citation_contexts.keys() - set(self.citation_ids):
+            raise ValueError('citation contexts must match known evidence IDs')
         return self
 
 
@@ -71,6 +74,12 @@ class JudgeScores(StrictModel):
     reference_token_f1: Score | None = None
     answer_correctness: Score | None = None
     faithfulness: Score | None = None
+    claim_support: Score | None = None
+    claim_contradiction_rate: Score | None = None
+    claim_insufficiency_rate: Score | None = None
+    claim_numeric_mismatch_rate: Score | None = None
+    claim_missing_condition_rate: Score | None = None
+    claim_misattributed_rate: Score | None = None
     _provider_usage: dict[str, int | float | None] = PrivateAttr(default_factory=lambda: {
         'input_tokens': None, 'output_tokens': None, 'cost_usd': None})
 
