@@ -28,13 +28,15 @@ async def test_scoped_source_table_request_keeps_body_and_restores_two_table_chu
     owner, target, other = uuid4(), uuid4(), uuid4()
     prose = ["首次巡检例外", "复查时间", "巡查说明"]
     table = "<table><tr><th>{}</th></tr><tr><td>正文数据</td></tr></table>"
-    contents = prose + [table.format(title) for title in ("观察时间", "准备信息", "另一个文件", "备选表")]
+    titles = ("观察时间", "准备信息", "另一个文件", "备选表")
+    contents = prose + [table.format(title) for title in titles]
     contents.append("<table><tr><td>单行免责声明</td></tr></table>")
     rows = [Evidence(citation_id=f"E{i}", score=.5, title="文件", source="source.docx",
                      document_id=str(other if i == 5 else target), content=content)
             for i, content in enumerate(contents)]
     def retrieve_fixture(query, **scope):
-        assert scope == ({"user_id": owner, "document_id": target} if scoped else {"user_id": owner})
+        expected_scope = {"user_id": owner, **({"document_id": target} if scoped else {})}
+        assert scope == expected_scope
         return RetrievalResult(query=query, found=True, evidences=rows)
 
     monkeypatch.setattr(reranker, "retrieve_hybrid", retrieve_fixture)

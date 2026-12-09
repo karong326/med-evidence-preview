@@ -1,8 +1,8 @@
 """Require a valid current-turn query plan and recover once when it is missing."""
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from hashlib import sha256
-from typing import Any
+from typing import Any, cast
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
@@ -77,7 +77,10 @@ class QueryPlanGuardMiddleware(AgentMiddleware[Any, Any, Any]):
         prefix = f"{_RECOVERY_PREFIX}{call_key}_"
         rewrites = [message for message in results if message.name == "rewrite_queries"]
         context = request.runtime.context
-        question = (context or {}).get("question", input_question)
+        fields: Mapping[str, object] = {}
+        if isinstance(context, Mapping):
+            fields = cast(Mapping[str, object], context)
+        question = fields.get("question", input_question)
         if not rewrites and isinstance(question, str) and question.strip():
             return _recovery_call(prefix + "plan", "rewrite_queries", {"question": question})
 
@@ -113,7 +116,8 @@ class QueryPlanGuardMiddleware(AgentMiddleware[Any, Any, Any]):
                     tool_call_id=tool_call["id"],
                     status="error",
                 )
-        if not tool_call["id"].startswith(_RECOVERY_PREFIX):
+        call_id = tool_call.get("id")
+        if not isinstance(call_id, str) or not call_id.startswith(_RECOVERY_PREFIX):
             return await handler(request)
         try:
             return await handler(request)
@@ -125,6 +129,6 @@ class QueryPlanGuardMiddleware(AgentMiddleware[Any, Any, Any]):
                 content="补规划或知识库检索执行失败。",
                 artifact=RECOVERY_TOOL_FAILED,
                 name=name,
-                tool_call_id=tool_call["id"],
+                tool_call_id=call_id,
                 status="error",
             )
