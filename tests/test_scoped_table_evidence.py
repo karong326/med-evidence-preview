@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 from types import SimpleNamespace
@@ -11,7 +12,6 @@ from med_evidence_agentic_rag.rag_retrieval.models import Evidence, RetrievalRes
 from med_evidence_agentic_rag.tools.search_knowledge import search_knowledge
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("question", "scoped", "expected_count"), [
     ("只找我刚上传的《设备巡查说明》DOCX。"
      "请逐行转述其中表格的列名和内容，尤其是首次巡检的例外及复查时间。"
@@ -22,7 +22,7 @@ from med_evidence_agentic_rag.tools.search_knowledge import search_knowledge
     ("请把复诊时间以表格形式呈现。", True, 3),
     ("请逐行转述原文表格。", False, 3),
 ])
-async def test_scoped_source_table_request_keeps_body_and_restores_two_table_chunks(
+def test_scoped_source_table_request_keeps_body_and_restores_two_table_chunks(
     monkeypatch, question, scoped, expected_count,
 ):
     owner, target, other = uuid4(), uuid4(), uuid4()
@@ -49,7 +49,7 @@ async def test_scoped_source_table_request_keeps_body_and_restores_two_table_chu
         context["document_id"] = str(target)
     runtime = SimpleNamespace(context=context, state={"messages": [HumanMessage(content=question)]})
 
-    result = json.loads(await search_knowledge.coroutine("巡检例外及复查时间", runtime))
+    result = json.loads(asyncio.run(search_knowledge.coroutine("巡检例外及复查时间", runtime)))
 
     assert len(result["evidences"]) == expected_count
     assert [row["content"] for row in result["evidences"]] == prose + contents[3:expected_count]
