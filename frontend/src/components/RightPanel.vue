@@ -11,7 +11,7 @@ const props = defineProps({
   uploadStatus: { type: String, default: "" },
 })
 
-const emit = defineEmits(["select-tab", "upload", "delete-document"])
+const emit = defineEmits(["select-tab", "upload", "delete-document", "select-document"])
 const selectedFile = ref(null)
 const content = ref(null)
 const formatTime = (value) => value ? new Date(value).toLocaleString() : ""
@@ -29,7 +29,17 @@ watch(() => props.evidences.length, scrollToTop)
   <aside class="right-panel">
     <nav><button :class="{ active: activeTab === 'evidence' }" @click="emit('select-tab', 'evidence')">原文证据</button><button :class="{ active: activeTab === 'documents' }" @click="emit('select-tab', 'documents')">我的资料</button><button :class="{ active: activeTab === 'trace' }" @click="emit('select-tab', 'trace')">Agent 执行记录</button></nav>
     <section v-if="activeTab === 'evidence'" ref="content" class="content"><p v-if="!evidences.length" class="empty">本轮尚无可展示的原文证据。</p><article v-for="item in evidences" :key="item.citation_id" class="evidence"><strong>[{{ item.citation_id }}] 分数={{ Number(item.score).toFixed(4) }}</strong><small>{{ item.title }}｜{{ filename(item.source) }}<br>检索问题：{{ item.query || "本轮检索" }}</small><pre>{{ item.content }}</pre></article></section>
-    <section v-else-if="activeTab === 'documents'" ref="content" class="content"><label class="upload"><input type="file" @change="chooseFile"><span>{{ selectedFile?.name || "选择资料文件" }}</span></label><button class="primary" :disabled="!selectedFile" @click="upload">上传并入库</button><p class="status">{{ uploadStatus }}</p><p v-if="!documents.length" class="empty">还没有上传资料。</p><article v-for="item in documents" :key="item.id" class="document"><div><b>{{ item.filename }}</b><small>{{ item.status }}｜{{ item.chunk_count }} 个文本块｜{{ formatTime(item.created_at) }}</small></div><button @click="emit('delete-document', item.id)">删除</button></article></section>
+    <section v-else-if="activeTab === 'documents'" ref="content" class="content">
+      <label class="upload"><input type="file" @change="chooseFile"><span>{{ selectedFile?.name || "选择资料文件" }}</span></label>
+      <button class="primary" :disabled="!selectedFile" @click="upload">上传并入库</button><p class="status">{{ uploadStatus }}</p>
+      <p v-if="!documents.length" class="empty">还没有上传资料。</p>
+      <article v-for="item in documents" :key="item.id" class="document">
+        <div><b>{{ item.filename }}</b><small>{{ item.status }}｜{{ item.chunk_count }} 个文本块｜{{ formatTime(item.created_at) }}</small>
+          <button v-if="item.status === 'ready'" style="background: #e0e7ff; color: #1d4ed8" @click="emit('select-document', item)">仅查询此文件</button>
+        </div>
+        <button @click="emit('delete-document', item.id)">删除</button>
+      </article>
+    </section>
     <section v-else ref="content" class="content"><p v-if="!trace.length" class="empty">本轮尚无执行记录。</p><ol v-else class="trace"><li v-for="item in trace" :key="item.step"><b>{{ item.title }}</b><p>{{ item.detail }}</p><small>{{ formatTime(item.created_at) }}</small></li></ol></section>
   </aside>
 </template>

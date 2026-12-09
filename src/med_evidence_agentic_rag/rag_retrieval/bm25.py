@@ -17,6 +17,7 @@ from langchain_core.documents import Document
 from rank_bm25 import BM25Okapi  # pyright: ignore[reportMissingTypeStubs]
 
 from med_evidence_agentic_rag.rag_retrieval.models import Evidence, RetrievalResult
+from med_evidence_agentic_rag.rag_retrieval.retrieval import visible_chunk
 from med_evidence_agentic_rag.utils.config import hybrid_candidate_k
 from med_evidence_agentic_rag.utils.logger import setup_logger
 
@@ -117,7 +118,8 @@ def _ensure_bm25_index() -> bool:
 
 # 主方法：
 def retrieve_bm25(
-    query: str, *, top_k: int = hybrid_candidate_k, user_id: UUID | None = None
+    query: str, *, top_k: int = hybrid_candidate_k, user_id: UUID | None = None,
+    document_id: UUID | None = None,
 ) -> RetrievalResult:
     """按关键词检索基础资料与当前用户资料。
 
@@ -147,8 +149,7 @@ def retrieve_bm25(
     allowed_indexes = [
         index
         for index, document in enumerate(documents)
-        if document.metadata.get("source_type") == "base"
-        or (user_id is not None and document.metadata.get("owner_user_id") == str(user_id))
+        if visible_chunk(document.metadata, user_id, document_id)
     ]
     ranked_indexes = sorted(allowed_indexes, key=scores.__getitem__, reverse=True)[:top_k]
 
@@ -165,6 +166,7 @@ def retrieve_bm25(
             source=source,
             title=str(document.metadata.get("title") or Path(source).stem),
             content=document.page_content,
+            document_id=document.metadata.get("document_id"),
         )
         evidences.append(evidence)
 

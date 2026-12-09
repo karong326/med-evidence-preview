@@ -137,10 +137,10 @@ def inspect_git(root: Path, *, head: bool = False) -> list[str]:
             process.stdout.read(1)
             issues.extend(inspect_content(name, content))
             if name == "README.md" and (
-                "这是本人离职后重新开发的基础预览版项目".encode() not in content
+                "离职后独立完成的个人工程预览版".encode() not in content
             ):
                 issues.append(
-                    "README must identify this as the author's post-employment basic preview"
+                    "README must identify this as the author's independent post-employment preview"
                 )
         process.stdin.close()
         if process.wait():

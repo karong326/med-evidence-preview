@@ -15,6 +15,7 @@ import numpy as np
 from langchain_core.documents import Document
 
 from med_evidence_agentic_rag.rag_retrieval.models import Evidence, RetrievalResult
+from med_evidence_agentic_rag.rag_retrieval.retrieval import visible_chunk
 
 
 @dataclass(frozen=True)
@@ -27,15 +28,15 @@ class MultilingualSnapshot:
             raise ValueError("辅助向量与文档必须逐行对应")
 
     def search(
-        self, query_vector: np.ndarray, *, top_k: int, user_id: UUID | None = None
+        self, query_vector: np.ndarray, *, top_k: int, user_id: UUID | None = None,
+        document_id: UUID | None = None,
     ) -> list[Evidence]:
         if top_k < 1:
             raise ValueError("top_k 必须大于 0")
         allowed = [
             i
             for i, doc in enumerate(self.documents)
-            if doc.metadata.get("source_type") == "base"
-            or (user_id is not None and doc.metadata.get("owner_user_id") == str(user_id))
+            if visible_chunk(doc.metadata, user_id, document_id)
         ]
         if not allowed:
             return []
@@ -52,6 +53,7 @@ class MultilingualSnapshot:
                     source=source,
                     title=str(doc.metadata.get("title") or Path(source).stem),
                     content=doc.page_content,
+                    document_id=doc.metadata.get("document_id"),
                 )
             )
         return result
@@ -136,7 +138,8 @@ def prewarm_multilingual_index() -> int:
 
 
 def retrieve_multilingual(
-    query: str, *, top_k: int, user_id: UUID | None = None
+    query: str, *, top_k: int, user_id: UUID | None = None,
+    document_id: UUID | None = None,
 ) -> RetrievalResult:
     normalized = query.strip()
     if not normalized or top_k < 1:
@@ -147,5 +150,7 @@ def retrieve_multilingual(
         if snapshot is None:
             return RetrievalResult(query=normalized, found=False)
         vector = _model.encode(normalized, normalize_embeddings=True, show_progress_bar=False)
-        evidences = snapshot.search(np.asarray(vector), top_k=top_k, user_id=user_id)
+        evidences = snapshot.search(
+            np.asarray(vector), top_k=top_k, user_id=user_id, document_id=document_id,
+        )
     return RetrievalResult(query=normalized, found=bool(evidences), evidences=evidences)

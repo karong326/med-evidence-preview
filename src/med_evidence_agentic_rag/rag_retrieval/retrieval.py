@@ -5,6 +5,7 @@
 这些步骤由相邻模块分别承担。
 """
 
+from collections.abc import Mapping
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID
@@ -16,9 +17,19 @@ from med_evidence_agentic_rag.utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 
+def visible_chunk(
+    metadata: Mapping[str, object], user_id: UUID | None, document_id: UUID | None
+) -> bool:
+    owned = user_id is not None and metadata.get("owner_user_id") == str(user_id)
+    if document_id is not None:
+        return owned and metadata.get("document_id") == str(document_id)
+    return owned or metadata.get("source_type") == "base"
+
+
 # 主方法：
 def retrieve(
-    query: str, *, top_k: int = hybrid_candidate_k, user_id: UUID | None = None
+    query: str, *, top_k: int = hybrid_candidate_k, user_id: UUID | None = None,
+    document_id: UUID | None = None,
 ) -> RetrievalResult:
     """在本地 Chroma 中进行一次最小 Dense 检索。"""
     from med_evidence_agentic_rag.models_and_database.chroma import vectorstore
@@ -28,6 +39,8 @@ def retrieve(
         raise ValueError("query 不能为空")
     if top_k < 1:
         raise ValueError("top_k 必须大于 0")
+    if document_id and user_id is None:
+        return RetrievalResult(query=normalized_query, found=False)
     started_at = perf_counter()
 
     # 第一阶段只执行带相关性分数的 Dense Top-K，不提前加入混合检索或重排序。
@@ -35,6 +48,8 @@ def retrieve(
         normalized_query,
         k=top_k,
         filter=(
+            {"$and": [{"document_id": str(document_id)}, {"owner_user_id": str(user_id)}]}
+            if document_id else
             {"$or": [{"source_type": "base"}, {"owner_user_id": str(user_id)}]}
             if user_id
             else {"source_type": "base"}
@@ -55,6 +70,7 @@ def retrieve(
             source=source,
             title=str(document.metadata.get("title") or Path(source).stem),
             content=document.page_content,
+            document_id=document.metadata.get("document_id"),
         )
 
         evidences.append(evidence)

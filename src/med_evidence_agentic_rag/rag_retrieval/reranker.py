@@ -5,6 +5,7 @@
 本模块；模型对象可注入以支持测试。
 """
 
+import re
 from time import perf_counter
 from typing import Any
 from uuid import UUID
@@ -22,6 +23,15 @@ from med_evidence_agentic_rag.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 
+_TABLE_ROWS = re.compile(r"<tr\b[^>]*>.*?</tr>", re.IGNORECASE | re.DOTALL)
+_TABLE_CELLS = re.compile(r"<t[dh]\b", re.IGNORECASE)
+_TABLE_EVIDENCE_LIMIT = 2
+
+
+def _has_table_rows(content: str) -> bool:
+    """识别 MinerU 的多行数据表，忽略单行 HTML 布局表。"""
+    return sum(bool(_TABLE_CELLS.search(row)) for row in _TABLE_ROWS.findall(content)) >= 2
+
 
 def rerank(
     query: str,
@@ -31,6 +41,7 @@ def rerank(
     top_k: int = reranker_top_k,
     batch_size: int = reranker_batch_size,
     min_score: float = reranker_min_score,
+    table_document_id: UUID | None = None,
 ) -> RetrievalResult:
     """让模型同时阅读问题与候选正文，并按相关性分数重新排序。"""
     normalized_query = query.strip()
@@ -77,15 +88,20 @@ def rerank(
         reverse=True,
     )
 
-    # 统计重排序后的输出证据列表：
-    evidences: list[Evidence] = []
-    for original, score in ranked:
-        if float(score) < min_score or len(evidences) == top_k:
-            break
-        evidence = original.model_copy(
-            update={"citation_id": f"E{len(evidences) + 1}", "score": float(score)}
-        )
-        evidences.append(evidence)
+    ranked = [(item, score) for item, score in ranked if float(score) >= min_score]
+    selected = ranked[:top_k]
+    if table_document_id is not None:
+        # Keep the ranked prose and recover up to two table passages from this document only.
+        tables = [
+            (item, score) for item, score in ranked
+            if item.document_id == str(table_document_id) and _has_table_rows(item.content)
+        ][:_TABLE_EVIDENCE_LIMIT]
+        selected.extend(table for table in tables if table not in selected)
+
+    evidences = [
+        item.model_copy(update={"citation_id": f"E{index}", "score": float(score)})
+        for index, (item, score) in enumerate(selected, start=1)
+    ]
 
     # 日志：
     logger.info(
@@ -101,7 +117,16 @@ def rerank(
 
 # 这里将’完整检索流程‘封装成一个入口，提供给我们的’检索tool‘：
 # （所以调用者不需要分别理解 Dense、BM25 和 RRF，只管调用检索，获取检索即可）
-def retrieve_with_rerank(query: str, *, user_id: UUID | None = None) -> RetrievalResult:
+def retrieve_with_rerank(
+    query: str, *, user_id: UUID | None = None, document_id: UUID | None = None,
+    include_tables: bool = False,
+) -> RetrievalResult:
     """执行混合召回后，再返回 Cross-Encoder 最终证据。"""
-    candidates = retrieve_hybrid(query, user_id=user_id)
-    return rerank(query, candidates.evidences)
+    candidates = (
+        retrieve_hybrid(query, user_id=user_id, document_id=document_id)
+        if document_id else retrieve_hybrid(query, user_id=user_id)
+    )
+    return rerank(
+        query, candidates.evidences,
+        table_document_id=document_id if include_tables and user_id else None,
+    )

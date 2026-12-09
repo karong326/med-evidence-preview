@@ -25,6 +25,7 @@ def retrieve_hybrid(
     top_k: int = hybrid_top_k,
     rrf_k: int = rrf_k,
     user_id: UUID | None = None,
+    document_id: UUID | None = None,
 ) -> RetrievalResult:
     """分别执行 Dense 与 BM25，再按名次融合为统一证据。"""
     normalized_query = query.strip()
@@ -34,14 +35,17 @@ def retrieve_hybrid(
         raise ValueError("检索参数必须大于 0")
 
     # 1，两路各召回 candidate_k 条候选，原始分数不直接互相比较。
+    scope = {"document_id": document_id} if document_id else {}
     results = [
         # 这里调用两种已经封装好了的检索方法：
-        retrieve_dense(normalized_query, top_k=candidate_k, user_id=user_id),
-        retrieve_bm25(normalized_query, top_k=candidate_k, user_id=user_id),
+        retrieve_dense(normalized_query, top_k=candidate_k, user_id=user_id, **scope),
+        retrieve_bm25(normalized_query, top_k=candidate_k, user_id=user_id, **scope),
     ]
 
     # 未配置本地多语言模型时返回空列表，兼容原有双路召回。
-    results.append(retrieve_multilingual(normalized_query, top_k=candidate_k, user_id=user_id))
+    results.append(
+        retrieve_multilingual(normalized_query, top_k=candidate_k, user_id=user_id, **scope)
+    )
     fused = fuse_results(normalized_query, results, top_k=top_k, rrf_k=rrf_k)
 
     logger.info("RRF completed: candidates=%d", len(fused.evidences))

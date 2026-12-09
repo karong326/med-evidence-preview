@@ -14,7 +14,9 @@ import { clearToken, getToken, getTokenEmail, request, streamAsk } from "../api.
 import {
   appendAnswerForDisplay,
   clonePanelItems,
+  createConversationSelection,
   evidencePanelState,
+  retrievalStatusMessage,
 } from "../chatStream.js"
 
 const router = useRouter()
@@ -26,6 +28,7 @@ const question = ref("")
 const sending = ref(false)
 const documents = ref([])
 const uploadStatus = ref("")
+const selectedDocument = ref(null)
 const rightOpen = ref(false)
 const activeTab = ref("evidence")
 const currentEvidences = ref([])
@@ -35,6 +38,7 @@ const composerInput = ref(null)
 const emailActions = ref([])
 const emailBusy = ref(false)
 const emailActionMessage = ref("")
+const selection = createConversationSelection()
 
 const email = computed(getTokenEmail)
 
@@ -51,20 +55,32 @@ async function loadDocuments() {
   documents.value = await response.json()
 }
 
-async function selectConversation(id, { preservePanel = false } = {}) {
+async function selectConversation(id) {
+  const owner = selection.advance()
+  selectedDocument.value = null
   conversationId.value = id
-  const response = await request(`/api/conversations/${id}/turns`)
-  turns.value = await response.json()
-  await loadEmailActions(id)
-  if (!preservePanel) {
-    currentEvidences.value = []
-    currentTrace.value = []
-  }
+  turns.value = []
+  currentEvidences.value = []
+  currentTrace.value = []
+  emailActions.value = []
+  emailActionMessage.value = ""
+  await refreshTurns(id, owner)
+  await loadEmailActions(id, owner)
   await nextTick()
-  if (messages.value) messages.value.scrollTop = messages.value.scrollHeight
+  selection.project(owner, () => {
+    if (messages.value) messages.value.scrollTop = messages.value.scrollHeight
+  })
+}
+
+async function refreshTurns(id, owner) {
+  const response = await request(`/api/conversations/${id}/turns`)
+  const entries = await response.json()
+  selection.project(owner, () => { turns.value = entries })
 }
 
 function newConversation() {
+  selection.advance()
+  selectedDocument.value = null
   conversationId.value = null
   turns.value = []
   currentEvidences.value = []
@@ -73,11 +89,11 @@ function newConversation() {
   emailActionMessage.value = ""
 }
 
-async function loadEmailActions(id = conversationId.value) {
+async function loadEmailActions(id = conversationId.value, owner = selection.snapshot()) {
   if (!id) return
   const response = await request(`/api/email-actions?conversation_id=${encodeURIComponent(id)}`)
   const actions = await response.json()
-  if (conversationId.value === id) emailActions.value = actions
+  if (conversationId.value === id) selection.project(owner, () => { emailActions.value = actions })
 }
 
 async function decideEmail(actionId, decision, delivered) {
@@ -114,12 +130,13 @@ async function deleteConversation(id) {
   }
 }
 
-async function ensureConversation() {
+async function ensureConversation(id, owner) {
   // 空白页面不创建数据库记录；第一次真正发送问题时才创建会话。
-  if (conversationId.value) return conversationId.value
+  if (id) return id
   const response = await request("/api/conversations", { method: "POST" })
-  conversationId.value = (await response.json()).id
-  return conversationId.value
+  const createdId = (await response.json()).id
+  selection.project(owner, () => { conversationId.value = createdId })
+  return createdId
 }
 
 function openTurnPanel(turn, tab) {
@@ -154,6 +171,9 @@ async function sendQuestion() {
   // 1,防止空问题和重复发送:
   const text = question.value.trim()
   if (!text || sending.value) return
+  const owner = selection.snapshot()
+  const selectedId = conversationId.value
+  const documentId = selectedDocument.value?.id
 
   sending.value = true
   currentEvidences.value = []
@@ -175,44 +195,49 @@ async function sendQuestion() {
   })
   turns.value.push(draft)
   question.value = ""
+  selectedDocument.value = null
   nextTick(resetQuestionHeight)
   scrollWhenFollowing()
   // ================================================================
 
   try {
     // 3,确保存在会话:
-    const id = await ensureConversation()
+    const id = await ensureConversation(selectedId, owner)
     // 4,发起流式请求:
-    await streamAsk({ question: text, conversation_id: id }, async (event) => {
+    const payload = { question: text, conversation_id: id }
+    if (documentId) payload.document_id = documentId
+    await streamAsk(payload, async (event) => {
       // evidence、trace、answer 和 error 是后端约定的四类增量事件。
       if (event.type === "evidence") {
         const evidence = event.evidences.map((item) => ({
           ...item, query: item.query ?? event.query,
         }))
         draft.evidence_snapshot.push(...evidence)
-        currentEvidences.value.push(...evidence)
-        const panelState = evidencePanelState(rightOpen.value, activeTab.value)
-        activeTab.value = panelState.activeTab
-        rightOpen.value = panelState.rightOpen
+        selection.project(owner, () => {
+          currentEvidences.value.push(...evidence)
+          const panelState = evidencePanelState(rightOpen.value, activeTab.value)
+          activeTab.value = panelState.activeTab
+          rightOpen.value = panelState.rightOpen
+        })
       }
       if (event.type === "trace") {
         draft.execution_trace.push(event.trace)
-        currentTrace.value.push(event.trace)
+        selection.project(owner, () => { currentTrace.value.push(event.trace) })
       }
       if (event.type === "answer") {
         await appendAnswerForDisplay(event.content, (part) => {
           draft.answer += part
-          scrollWhenFollowing()
+          selection.project(owner, scrollWhenFollowing)
         })
       }
       if (event.type === "error") {
         draft.status = "failed"
         draft.failure_code = event.code
         draft.failure_message = event.message
-        scrollWhenFollowing()
+        selection.project(owner, scrollWhenFollowing)
       }
     })
-    await selectConversation(id, { preservePanel: true })
+    if (conversationId.value === id) await refreshTurns(id, selection.snapshot())
     await loadConversations()
   } catch (error) {
     draft.answer = `请求失败：${error.message}`
@@ -266,11 +291,29 @@ onMounted(async () => {
     <ChatSidebar :conversations="conversations" :conversation-id="conversationId" :email="email" @new-conversation="newConversation" @select-conversation="selectConversation" @delete-conversation="deleteConversation" @open-documents="rightOpen = true; activeTab = 'documents'" @logout="logout" />
     <section class="chat-main">
       <header><strong>{{ conversations.find((item) => item.id === conversationId)?.title || "新对话" }}</strong><button @click="rightOpen = !rightOpen">{{ rightOpen ? "收起侧栏" : "证据与资料" }}</button></header>
-      <section ref="messages" class="messages" aria-live="polite"><p v-if="!turns.length" class="empty">输入医学问题开始对话；医学内容将优先检索本地证据。</p><article v-for="turn in turns" :key="turn.id" class="turn"><div class="user"><small>用户 {{ formatTime(turn.question_at) }}</small><p>{{ turn.question }}</p></div><div class="assistant"><small>MedEvidence {{ formatTime(turn.answer_at) }}</small><div class="answer" v-html="renderMarkdown(turn.answer)" /><p v-if="turn.status === 'failed' && turn.failure_message" class="failure-message">本轮未完成：{{ turn.failure_message }} 输入“重试”可重新执行刚才的问题。</p><div class="turn-actions"><button v-if="turn.evidence_snapshot?.length" @click="openTurnPanel(turn, 'evidence')">原文证据</button><button v-if="turn.execution_trace?.length" @click="openTurnPanel(turn, 'trace')">执行记录</button></div></div></article></section>
+      <section ref="messages" class="messages" aria-live="polite">
+        <p v-if="!turns.length" class="empty">输入医学问题开始对话；医学内容将优先检索本地证据。</p>
+        <article v-for="turn in turns" :key="turn.id" class="turn">
+          <div class="user"><small>用户 {{ formatTime(turn.question_at) }}</small><p>{{ turn.question }}</p></div>
+          <div class="assistant">
+            <small>MedEvidence {{ formatTime(turn.answer_at) }}</small>
+            <p v-if="retrievalStatusMessage(turn.execution_trace)">{{ retrievalStatusMessage(turn.execution_trace) }}</p>
+            <div class="answer" v-html="renderMarkdown(turn.answer)" />
+            <p v-if="turn.status === 'failed' && turn.failure_message" class="failure-message">本轮未完成：{{ turn.failure_message }} 输入“重试”可重新执行刚才的问题。</p>
+            <div class="turn-actions">
+              <button v-if="turn.evidence_snapshot?.length" @click="openTurnPanel(turn, 'evidence')">原文证据</button>
+              <button v-if="turn.execution_trace?.length" @click="openTurnPanel(turn, 'trace')">执行记录</button>
+            </div>
+          </div>
+        </article>
+      </section>
       <EmailConfirmations :actions="emailActions" :busy="emailBusy" :message="emailActionMessage" @confirm="decideEmail($event, 'confirm')" @reject="decideEmail($event, 'reject')" @reconcile="(id, delivered) => decideEmail(id, 'reconcile', delivered)" />
+      <p v-if="selectedDocument">本次仅检索 {{ selectedDocument.filename }}
+        <button type="button" @click="selectedDocument = null">清除所选资料</button>
+      </p>
       <form class="composer" @submit.prevent="sendQuestion"><textarea ref="composerInput" v-model="question" rows="2" placeholder="请输入医学问题" :disabled="sending" @input="resizeQuestion" @keydown.enter.exact.prevent="sendQuestion" /><button type="submit" :disabled="sending || !question.trim()">{{ sending ? "回答中" : "发送" }}</button></form>
     </section>
-    <RightPanel v-if="rightOpen" :active-tab="activeTab" :evidences="currentEvidences" :trace="currentTrace" :documents="documents" :upload-status="uploadStatus" @select-tab="activeTab = $event" @upload="uploadDocument" @delete-document="deleteDocument" />
+    <RightPanel v-if="rightOpen" :active-tab="activeTab" :evidences="currentEvidences" :trace="currentTrace" :documents="documents" :upload-status="uploadStatus" @select-tab="activeTab = $event" @upload="uploadDocument" @delete-document="deleteDocument" @select-document="selectedDocument = $event" />
   </main>
 </template>
 

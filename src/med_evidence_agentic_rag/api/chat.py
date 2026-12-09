@@ -26,10 +26,12 @@ from med_evidence_agentic_rag.persistence.conversations import (
     create_chat_turn,
     get_latest_failed_turn,
     get_owned_conversation,
+    latest_document_scope,
     list_completed_turn_evidence,
     list_recent_completed_turns,
     mark_chat_turn_failed,
 )
+from med_evidence_agentic_rag.persistence.documents import get_owned_document, list_user_documents
 from med_evidence_agentic_rag.persistence.operations import journal
 from med_evidence_agentic_rag.persistence.user_preferences import get_user_personalization
 from med_evidence_agentic_rag.services.chat_stream import StreamDeadline, encode_chat_stream
@@ -37,6 +39,12 @@ from med_evidence_agentic_rag.services.coordination import (
     LeasedStreamingResponse,
     resources,
     start_protected,
+)
+from med_evidence_agentic_rag.services.document_scope import (
+    DocumentScope,
+    is_file_followup,
+    may_name_file,
+    resolve_scope,
 )
 from med_evidence_agentic_rag.utils.config import (
     agent_turn_deadline_seconds,
@@ -55,6 +63,7 @@ class AskRequest(BaseModel):
         min_length=1, max_length=max_question_characters, description="用户的医学问题"
     )
     conversation_id: UUID
+    document_id: UUID | None = None
 
 
 @chat_router.post("/api/ask")
@@ -79,6 +88,28 @@ async def ask(
             raise HTTPException(409, "Conversation deletion awaits reconciliation")
         if await get_owned_conversation(current_user.id, request_body.conversation_id) is None:
             raise HTTPException(status_code=404, detail="会话不存在")
+        scope = DocumentScope()
+        if request_body.document_id is not None:
+            owned = await get_owned_document(current_user.id, request_body.document_id)
+            scope = resolve_scope(
+                request_body.question, current_user.id, [owned] if owned else [],
+                document_id=request_body.document_id,
+            )
+        elif may_name_file(request_body.question):
+            scope = resolve_scope(
+                request_body.question, current_user.id, await list_user_documents(current_user.id),
+            )
+        if scope.ambiguous:
+            raise HTTPException(422, "找到多份同名或指定资料，请在「我的资料」中选择具体文件。")
+        if scope.missing:
+            raise HTTPException(404, "找不到指定且已就绪的个人资料，请核对文件名或重新选择。")
+        if scope.id is None and is_file_followup(request_body.question):
+            previous = await latest_document_scope(current_user.id, request_body.conversation_id)
+            if previous is not None:
+                owned = await get_owned_document(current_user.id, previous)
+                if owned is None or owned.status != "ready":
+                    raise HTTPException(404, "之前指定的资料已不可用，请重新选择。")
+                scope = DocumentScope(owned.id, owned.filename)
         # 2. 读取最近三轮正常问答:
         turns = await list_recent_completed_turns(request_body.conversation_id, limit=3)
 
@@ -100,7 +131,14 @@ async def ask(
             preference=preference,
             long_term_memory=memory,
             failed_turn=failed_turn,
+            document_id=str(scope.id) if scope.id else None,
         )
+        if scope.id is not None:
+            agent_input = (
+                f"{agent_input}\n\n本轮指定资料文件名：{scope.filename}。"
+                "请实际检索本轮已限定的文件，仅以该文件的引用作答；"
+                "旧答案和其他文件不能作为本轮证据。未召回表格时，请说明未召回。"
+            )
 
         # 6. 先保存问题，再运行 Agent：
         creation = asyncio.create_task(
@@ -142,9 +180,12 @@ async def ask(
             )
 
         async def load_cited_history(turn_numbers: set[int]) -> list[dict[str, object]]:
-            return await list_completed_turn_evidence(
+            history = await list_completed_turn_evidence(
                 current_user.id, request_body.conversation_id, turn_numbers,
             )
+            if scope.id is None:
+                return history
+            return [item for item in history if item.get("document_id") == str(scope.id)]
 
         # 8. 返回流式响应：
         return LeasedStreamingResponse(
@@ -161,6 +202,7 @@ async def ask(
                 mark_chat_turn_failed=mark_chat_turn_failed,
                 load_cited_history=load_cited_history,
                 context_trace=context_trace,
+                document_scope=scope,
                 deadline=deadline,
             ),
             lease=lease,

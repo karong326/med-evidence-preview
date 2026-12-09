@@ -23,6 +23,7 @@ class Evidence(BaseModel):
     content: str = Field(min_length=1)
     # 产生这条证据的检索问题；单问题检索时可为空；多问题检索时用于区分归属。
     query: str | None = None
+    document_id: str | None = None
 
 
 class RetrievalResult(BaseModel):

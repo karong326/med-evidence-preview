@@ -18,7 +18,9 @@ class UserContext(TypedDict):
 
     user_id: str
     turn_number: int
+    question: NotRequired[str]
     conversation_id: NotRequired[str]
+    document_id: NotRequired[str]
 
 
 def build_user_context_trace(
@@ -51,6 +53,7 @@ def build_agent_input(
     preference: str | None = None,
     long_term_memory: dict[str, object] | None = None,
     failed_turn: object | None = None,
+    document_id: str | None = None,
 ) -> str:
     """保留用户原意，并在需要时附上按轮次区分的历史原文证据。"""
     retry_failed_turn = failed_turn is not None and is_retry_request(question)
@@ -66,6 +69,8 @@ def build_agent_input(
                 if not isinstance(raw_evidence, dict):
                     continue
                 evidence = cast(dict[str, object], raw_evidence)
+                if document_id and evidence.get("document_id") != document_id:
+                    continue
                 citation_id = str(evidence.get("citation_id", ""))
                 title = str(evidence.get("title", "未知资料"))
                 source = Path(str(evidence.get("source", "未知来源"))).name

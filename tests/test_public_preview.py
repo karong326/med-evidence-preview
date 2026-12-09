@@ -20,6 +20,16 @@ def test_only_root_readme_is_public_documentation():
     assert len(issues) == 4
 
 
+def test_git_scan_accepts_current_independent_preview_positioning(tmp_path):
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    (tmp_path / "README.md").write_text(
+        "这是基于本人在实习期间参与的医学证据 RAG 项目实践，"
+        "离职后独立完成的个人工程预览版。", encoding="utf-8"
+    )
+    subprocess.run(["git", "-C", str(tmp_path), "add", "README.md"], check=True)
+    assert checker().inspect_git(tmp_path) == []
+
+
 def test_dataset_results_and_runtime_artifacts_are_rejected():
     issues = checker().inspect_paths(
         [
@@ -41,7 +51,7 @@ def test_git_scan_rejects_index_secrets_and_links_even_if_worktree_is_clean(tmp_
 
     git("init", "-q")
     (tmp_path / "README.md").write_text(
-        "这是本人离职后重新开发的基础预览版项目", encoding="utf-8"
+        "这是基于实习项目实践，离职后独立完成的个人工程预览版", encoding="utf-8"
     )
     (tmp_path / "src").mkdir()
     staged = tmp_path / "src/private.py"

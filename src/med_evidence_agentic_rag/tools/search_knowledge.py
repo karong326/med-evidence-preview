@@ -6,10 +6,12 @@
 """
 
 import json
+import re
 from typing import Any, cast
 from uuid import UUID
 
 from langchain.tools import ToolRuntime
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 from med_evidence_agentic_rag.agent.context import UserContext
@@ -19,6 +21,19 @@ from med_evidence_agentic_rag.services.coordination import run_stream_worker
 from med_evidence_agentic_rag.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
+
+_TABLE_FORMAT = re.compile(r"(?:成|为|用|以|按|按照)\s*表格(?:形式)?|表格形式")
+_TABLE_REQUEST = re.compile(r"表格|表头|列名")
+
+
+def _requests_source_table(runtime: ToolRuntime[UserContext, dict[str, Any]]) -> bool:
+    """Read the latest user request even when query planning drops the table words."""
+    for message in reversed(runtime.state.get("messages", [])):
+        if isinstance(message, HumanMessage):
+            return isinstance(message.content, str) and bool(
+                _TABLE_REQUEST.search(_TABLE_FORMAT.sub("", message.content))
+            )
+    return False
 
 
 def _current_query_index(runtime: ToolRuntime[UserContext, dict[str, Any]]) -> int:
@@ -36,7 +51,7 @@ def _current_query_index(runtime: ToolRuntime[UserContext, dict[str, Any]]) -> i
         if getattr(message, "name", None) == "search_knowledge":
             query_index += 1
     if query_index >= 6:
-        # 超过五次时再次拒绝，这里与中间件 ToolCallLimitMiddleware 形成双层保护
+        # 本轮已执行六次时拒绝后续检索，与中间件 ToolCallLimitMiddleware 形成双层保护
         raise ValueError("每轮最多执行六次知识库检索")
     return query_index
 
@@ -47,7 +62,7 @@ async def search_knowledge(
     query: str,
     runtime: ToolRuntime[UserContext, dict[str, Any]],
 ) -> str:
-    """检索一个明确问题，返回最多三条可引用的原文证据。
+    """检索一个明确问题，返回最多三条相关证据，指定文件的表格请求可补充表格原文。
 
     Args:
         query: 单个、可独立检索的医学或资料问题。
@@ -63,6 +78,8 @@ async def search_knowledge(
     # 从 ToolRuntime 读取：
     raw_user_id = runtime.context.get("user_id", "")
     user_id = UUID(raw_user_id) if raw_user_id else None
+    raw_document_id = runtime.context.get("document_id", "")
+    scope: dict[str, Any] = {"document_id": UUID(raw_document_id)} if raw_document_id else {}
     turn_number = int(runtime.context.get("turn_number", 1))
     # 获取问题输入：
     normalized_query = query.strip()
@@ -74,7 +91,9 @@ async def search_knowledge(
     evidences: list[Evidence] = []
 
     # ！！！进入整个检索流程，最后返回检索结果：
-    result = await run_stream_worker(lambda: retrieve(normalized_query, user_id=user_id))
+    if user_id and raw_document_id and _requests_source_table(runtime):
+        scope["include_tables"] = True
+    result = await run_stream_worker(lambda: retrieve(normalized_query, user_id=user_id, **scope))
     # 进入retrieve()方法，也就是完整的流程：
     # → Dense Top x
     # → BM25 Top x

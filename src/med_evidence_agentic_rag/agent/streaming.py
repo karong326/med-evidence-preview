@@ -17,6 +17,11 @@ from uuid import UUID
 
 from langchain_core.messages import ToolMessage
 
+from med_evidence_agentic_rag.agent.retrieval_status import RETRIEVAL_STATUS_TEXT
+from med_evidence_agentic_rag.middlewares.query_plan_guard import (
+    MISSING_QUERY_PLAN,
+    RECOVERY_TOOL_FAILED,
+)
 from med_evidence_agentic_rag.rag_retrieval.models import RetrievalResult
 from med_evidence_agentic_rag.tools.rewrite_queries import QueryPlan
 from med_evidence_agentic_rag.utils.config import agent_recursion_limit
@@ -142,6 +147,7 @@ async def stream_chat(
     turn_number: int = 1,
     agent_input: str | None = None,
     chat_agent: Any | None = None,
+    document_id: UUID | None = None,
 ) -> AsyncIterator[dict[str, object]]:
     """恢复指定会话，先产出本轮原文证据，再流式产出最终回答。"""
     if not question.strip():
@@ -157,6 +163,12 @@ async def stream_chat(
     started_at = perf_counter()
     knowledge_called = False
     evidence_found = False
+    knowledge_failed = False
+    missing_plan_call_ids: set[str] = set()
+    buffered_answer: list[str] = []
+    planned_queries: set[str] = set()
+    completed_queries: set[str] = set()
+    matched_queries: set[str] = set()
     called_tools: list[str] = []
     observed_tool_calls: set[str] = set()  # 同一 Tool 调用只记录一次
     traced_search_queries: set[str] = set()
@@ -175,7 +187,7 @@ async def stream_chat(
     trace_step = 0
 
     # 仅将已经收到的运行事件转换为前端可核对的轨迹，不生成模型隐式思维。
-    def trace(kind: str, title: str, detail: str) -> dict[str, object]:
+    def trace(kind: str, title: str, detail: str, *, reason: str = "") -> dict[str, object]:
         """生成连续编号的可展示执行事实，不暴露模型内部推理。"""
         nonlocal trace_step
         trace_step += 1
@@ -186,6 +198,7 @@ async def stream_chat(
                 "kind": kind,
                 "title": title,
                 "detail": detail,
+                **({"reason": reason} if reason else {}),
                 "created_at": datetime.now(UTC).isoformat(),
             },
         }
@@ -205,7 +218,9 @@ async def stream_chat(
         context={
             "user_id": str(user_id) if user_id is not None else "",
             "turn_number": turn_number,
+            "question": question,
             "conversation_id": str(conversation_id),
+            "document_id": str(document_id) if document_id else "",
         },
         stream_mode="messages",
         version="v2",
@@ -363,6 +378,18 @@ async def stream_chat(
                     yield trace("tool_call", "调用工具", _safe_tool_input(tool_name, args))
             status = getattr(message, "status", "success")
             if status == "error":
+                missing_plan = (
+                    tool_name == "search_knowledge"
+                    and isinstance(tool_call_id, str)
+                    and getattr(message, "artifact", None) == MISSING_QUERY_PLAN
+                )
+                if missing_plan:
+                    missing_plan_call_ids.add(cast(str, tool_call_id))
+                elif tool_name == "search_knowledge":
+                    knowledge_failed = True
+                if getattr(message, "artifact", None) == RECOVERY_TOOL_FAILED:
+                    yield trace("tool_failed", "补规划或检索失败", "补规划或知识库检索执行失败。")
+                    continue
                 blocked_tools.append(tool_name)
                 args = (
                     tool_args_by_call_id.get(tool_call_id, {})
@@ -372,7 +399,10 @@ async def stream_chat(
                 detail = _safe_tool_input(tool_name, args)
                 if tool_name == "search_knowledge" and isinstance(args.get("query"), str):
                     detail += f"；检索问题：{args['query']}"
-                yield trace("tool_blocked", "工具调用已阻止", f"{detail}；原因：{content}")
+                yield trace(
+                    "tool_blocked", "工具调用已阻止", f"{detail}；原因：{content}",
+                    reason=MISSING_QUERY_PLAN if missing_plan else "",
+                )
                 continue
             called_tools.append(tool_name)
             if tool_name == "rewrite_queries":
@@ -384,6 +414,7 @@ async def stream_chat(
                         "tool_complete", "工具执行完成", "工具名称：rewrite_queries；结果无法解析"
                     )
                     continue
+                planned_queries.update(plan.queries)
                 if not observed_rewrite_call_ids:
                     yield trace(
                         "tool_call",
@@ -432,10 +463,14 @@ async def stream_chat(
             try:
                 result = RetrievalResult.model_validate_json(content)
             except ValueError:
+                knowledge_failed = True
                 logger.warning("[Agent 进度] 知识库工具返回内容无法解析")
                 continue
             knowledge_called = True
-            evidence_found = result.found
+            completed_queries.add(result.query)
+            if result.evidences:
+                matched_queries.add(result.query)
+                evidence_found = True
             if result.query not in traced_search_queries:
                 traced_search_queries.add(result.query)
                 yield trace(
@@ -468,11 +503,49 @@ async def stream_chat(
                 for name in ("send_email", "manage_user_preference", "manage_user_memory")
             ):
                 content = _CITATION_PATTERN.sub("", content)
+            if (
+                document_id or planned_queries or traced_search_queries
+                or knowledge_called or knowledge_failed or missing_plan_call_ids
+            ):
+                buffered_answer.append(content)
+                continue
             if not answer_started:
                 answer_started = True
                 logger.info("[回答生成] 开始流式生成模型回答")
                 yield trace("answer_started", "模型开始输出", "已收到首个模型文本片段")
             answer_characters += len(content)
+            yield {"type": "answer", "content": content}
+
+    attempted_queries = {
+        cast(str, args["query"]) for key, args in tool_args_by_call_id.items()
+        if tool_names_by_call_id.get(key) == "search_knowledge"
+        and key not in missing_plan_call_ids and isinstance(args.get("query"), str)
+    }
+    pending_queries = (planned_queries | attempted_queries) - completed_queries
+    incomplete = knowledge_failed or bool(pending_queries) or (
+        bool(missing_plan_call_ids) and not knowledge_called
+    )
+    retrieval_status = ""
+    if evidence_found and (incomplete or completed_queries - matched_queries):
+        retrieval_status = "retrieval_partial"
+    elif incomplete:
+        retrieval_status = "retrieval_incomplete"
+    elif knowledge_called and not evidence_found:
+        retrieval_status = "retrieval_empty"
+
+    if retrieval_status:
+        title, detail = RETRIEVAL_STATUS_TEXT[retrieval_status]
+        yield trace(retrieval_status, title, detail)
+        notice = f"{title}。{detail}"
+        if retrieval_status == "retrieval_partial":
+            buffered_answer.insert(0, notice + "\n\n")
+        else:
+            buffered_answer = [notice]
+    if buffered_answer:
+        if not answer_started:
+            yield trace("answer_started", "开始输出回答", "已生成回答内容")
+        answer_characters += sum(map(len, buffered_answer))
+        for content in buffered_answer:
             yield {"type": "answer", "content": content}
 
     if not knowledge_called:

@@ -85,6 +85,70 @@ def test_ask_preparation_failure_releases_lease(chat, monkeypatch):
     asyncio.run(run())
 
 
+def test_document_scope_survives_request_boundaries_but_not_a_new_chat(
+    chat, monkeypatch, email_sessions,
+):
+    from med_evidence_agentic_rag.persistence import conversations
+    from med_evidence_agentic_rag.persistence.postgres_tables import Conversation, User
+
+    owner = AuthenticatedUser(uuid4(), "owner@example.org")
+    conversation, fresh = uuid4(), uuid4()
+    old_id, new_id, foreign_id = uuid4(), uuid4(), uuid4()
+    owned = [
+        SimpleNamespace(id=old_id, filename="guide.docx", owner_user_id=owner.id, status="ready"),
+        SimpleNamespace(id=new_id, filename="guide.pdf", owner_user_id=owner.id, status="ready"),
+    ]
+
+    async def seed():
+        async with email_sessions.begin() as session:
+            session.add(User(id=owner.id, email=owner.email))
+            await session.flush()
+            session.add_all([
+                Conversation(id=cid, user_id=owner.id) for cid in (conversation, fresh)
+            ])
+
+    observed = []
+
+    async def source(*args, document_id=None, **kwargs):
+        observed.append(document_id)
+        yield {"type": "answer", "content": "Synthetic answer"}
+        yield {"type": "done"}
+
+    asyncio.run(seed())
+    monkeypatch.setattr(conversations, "AsyncSessionLocal", email_sessions)
+    for name in ("create_chat_turn", "latest_document_scope", "complete_chat_turn"):
+        monkeypatch.setattr(chat, name, getattr(conversations, name))
+    monkeypatch.setattr(chat, "list_user_documents", AsyncMock(return_value=owned))
+
+    async def find_owned(user_id, document_id):
+        assert user_id == owner.id
+        return next((document for document in owned if document.id == document_id), None)
+
+    monkeypatch.setattr(chat, "get_owned_document", find_owned)
+    monkeypatch.setattr(chat, "stream_chat", source)
+    app = FastAPI()
+    app.include_router(chat.chat_router)
+    app.dependency_overrides[require_user] = lambda: owner
+
+    with TestClient(app) as client:
+        def ask(question, cid=conversation, selected=None):
+            payload = {"conversation_id": str(cid), "question": question}
+            if selected:
+                payload["document_id"] = str(selected)
+            return client.post("/api/ask", json=payload)
+
+        assert ask("请查《guide.docx》").status_code == 200
+        assert ask("刚才那份里的表格呢").status_code == 200
+        assert ask("换成这一份", selected=new_id).status_code == 200
+        assert ask("刚才那份里的表格呢").status_code == 200
+        assert ask("普通检索").status_code == 200
+        assert ask("刚才那份里的表格呢", cid=fresh).status_code == 200
+        assert ask("请查《guide》").status_code == 422
+        assert ask("请查《missing.docx》").status_code == 404
+        assert ask("请查指定资料", selected=foreign_id).status_code == 404
+    assert observed == [old_id, old_id, new_id, new_id, None, None]
+
+
 def test_cancel_during_committed_turn_creation_keeps_lease_until_failure_saved(chat, monkeypatch):
     async def run():
         committed, refresh = asyncio.Event(), asyncio.Event()

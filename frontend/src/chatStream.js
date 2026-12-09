@@ -31,6 +31,23 @@ export function clonePanelItems(items) {
   return [...(items || [])]
 }
 
+export function createConversationSelection() {
+  let revision = 0
+  return {
+    snapshot: () => revision,
+    advance: () => ++revision,
+    isCurrent: (owner) => owner === revision,
+    project(owner, update) {
+      if (owner === revision) update()
+    },
+  }
+}
+
+export function retrievalStatusMessage(trace) {
+  const kinds = ["retrieval_incomplete", "retrieval_empty", "retrieval_partial"]
+  return (trace || []).findLast((step) => kinds.includes(step.kind))?.detail
+}
+
 export function evidencePanelState(rightOpen, activeTab) {
   return {
     rightOpen: true,

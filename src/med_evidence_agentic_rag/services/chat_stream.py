@@ -9,6 +9,9 @@ from uuid import UUID
 
 from langgraph.errors import GraphRecursionError
 
+from med_evidence_agentic_rag.agent.retrieval_status import RETRIEVAL_STATUS_TEXT
+from med_evidence_agentic_rag.middlewares.query_plan_guard import MISSING_QUERY_PLAN
+from med_evidence_agentic_rag.services.document_scope import DocumentScope
 from med_evidence_agentic_rag.services.telemetry import telemetry
 from med_evidence_agentic_rag.utils.citations import CITATION_PATTERN
 from med_evidence_agentic_rag.utils.config import agent_turn_deadline_seconds
@@ -45,6 +48,12 @@ def _failure_details(error: Exception) -> tuple[str, str]:
 def _safe_trace(raw: dict[str, object]) -> dict[str, object]:
     """Whitelist fields and replace untrusted tool-result diagnostics."""
     kind = raw.get("kind")
+    if isinstance(kind, str) and kind in RETRIEVAL_STATUS_TEXT:
+        title, detail = RETRIEVAL_STATUS_TEXT[kind]
+        return {
+            "step": raw.get("step") if isinstance(raw.get("step"), int) else 0,
+            "kind": kind, "title": title, "detail": detail,
+        }
     ordinary = {
         "question_received",
         "context_loaded",
@@ -60,6 +69,20 @@ def _safe_trace(raw: dict[str, object]) -> dict[str, object]:
             for key, value in raw.items()
             if key in {"step", "kind", "title", "detail", "created_at"}
             and isinstance(value, (str, int))
+        }
+    if kind == "tool_failed":
+        return {
+            "step": raw.get("step") if isinstance(raw.get("step"), int) else 0,
+            "kind": "tool_failed",
+            "title": "补规划或检索失败",
+            "detail": "补规划或知识库检索执行失败。",
+        }
+    if kind == "tool_blocked" and raw.get("reason") == MISSING_QUERY_PLAN:
+        return {
+            "step": raw.get("step") if isinstance(raw.get("step"), int) else 0,
+            "kind": "tool_blocked",
+            "title": "知识库检索已阻止",
+            "detail": "本轮缺少查询计划，直接检索未执行。",
         }
     safe_kind = kind if kind in ("tool_complete", "tool_blocked") else "failure"
     title = {"tool_complete": "工具执行完成", "tool_blocked": "工具调用未完成"}.get(
@@ -120,6 +143,7 @@ async def encode_chat_stream(
     mark_chat_turn_failed: Callable[..., Awaitable[object]],
     load_cited_history: Callable[[set[int]], Awaitable[list[dict[str, object]]]] | None = None,
     context_trace: str | None = None,
+    document_scope: DocumentScope | None = None,
     deadline: StreamDeadline | None = None,
 ) -> AsyncGenerator[str, None]:
     """Persist before done; retain partial results when the stream is interrupted."""
@@ -186,6 +210,15 @@ async def encode_chat_stream(
             }
             traces.append(trace)
             yield json.dumps({"type": "trace", "trace": trace}, ensure_ascii=False) + "\n"
+        scope_args = {}
+        if document_scope and document_scope.id:
+            trace = {
+                "step": -1, "kind": "document_scope", "title": "检索已限定资料",
+                "detail": document_scope.filename, "document_id": str(document_scope.id),
+            }
+            traces.append(trace)
+            yield json.dumps({"type": "trace", "trace": trace}, ensure_ascii=False) + "\n"
+            scope_args["document_id"] = document_scope.id
         source = stream_chat(
             question,
             conversation_id,
@@ -193,6 +226,7 @@ async def encode_chat_stream(
             turn_number=turn_number,
             agent_input=agent_input,
             chat_agent=chat_agent,
+            **scope_args,
         )
         while True:
             if loop.time() >= deadline.expires_at:

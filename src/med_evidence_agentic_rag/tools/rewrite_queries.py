@@ -9,7 +9,7 @@ import json
 from typing import Any, Literal, cast
 
 from langchain_core.tools import tool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from med_evidence_agentic_rag.models_and_database.llm import llm
 from med_evidence_agentic_rag.prompts.query_rewrite_prompt import QUERY_REWRITE_PROMPT
@@ -28,6 +28,13 @@ class QueryPlan(BaseModel):
     mode: Literal["single", "split", "follow_up"]
     queries: list[str] = Field(min_length=1, max_length=6)  # 限制为 1—6 条
     fallback: bool = False
+
+    @field_validator("queries")
+    @classmethod
+    def _validate_queries(cls, queries: list[str]) -> list[str]:
+        if not any(query.strip() for query in queries):
+            raise ValueError("查询规划结果为空")
+        return list(dict.fromkeys(query.strip() for query in queries if query.strip()))
 
 
 @tool
@@ -53,11 +60,7 @@ def rewrite_queries(question: str) -> str:
 
         plan = raw_plan if isinstance(raw_plan, QueryPlan) else QueryPlan.model_validate(raw_plan)
 
-        queries = list(dict.fromkeys(query.strip() for query in plan.queries if query.strip()))[:6]
-
-        if not queries:
-            raise ValueError("查询规划结果为空")
-        plan = plan.model_copy(update={"queries": queries, "fallback": False})
+        plan = plan.model_copy(update={"fallback": False})
 
     except Exception:
         logger.warning("Query planning failed; using the original question")

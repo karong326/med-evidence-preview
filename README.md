@@ -1,10 +1,14 @@
 # MedEvidence Agentic RAG
 
-**这是本人离职后重新开发的基础预览版项目**，用于展示个人在 Agent、RAG、前后端协作、
-评估流程与工程边界方面的设计思路和代码实现。
+这是基于本人在实习期间参与的医学证据 RAG 项目实践，离职后独立完成的个人工程预览版。实习期间我负责多格式文档加载解析、切分入库、混合检索、证据引用以及问答与会话接口，也参与前后端接口、流式回答和证据展示联调。预览阶段继续完善了相关实现。
 
-仓库以代码预览和实现交流为目的。可重点查看模块划分、调用流程、权限处理、状态收尾、
-评估接口与自动化测试；运行所需的模型、资料、数据库及外部服务由使用者自行配置。
+## 沿一条证据链阅读
+
+1. **资料入库。** 统一加载文本和复杂文档，复杂格式可以配置 MinerU。递归切分后用文档 ID 和块序号标识片段，保存来源和归属，公共和个人资料在检索时按身份过滤。[加载](src/med_evidence_agentic_rag/rag_creation/loader.py) · [切分](src/med_evidence_agentic_rag/rag_creation/splitter.py) · [入库](src/med_evidence_agentic_rag/rag_creation/ingestion.py) · [资料边界测试](tests/test_document_boundaries.py)
+2. **检索与引用。** 结构化查询计划受中间件约束。每次 Agent 执行最多一次规划、六次知识检索。Dense、BM25 和可选多语言辅助召回经 RRF 与 Cross-Encoder 排序。重排可把来源文件名与正文一起纳入输入。引用编号绑定轮次、子查询及原文快照，按需恢复实际引用的本会话历史证据。[调用限制](src/med_evidence_agentic_rag/middlewares/tool_call_limit_middleware.py) · [混合召回](src/med_evidence_agentic_rag/rag_retrieval/hybrid.py) · [重排](src/med_evidence_agentic_rag/rag_retrieval/reranker.py) · [引用工具](src/med_evidence_agentic_rag/tools/search_knowledge.py) · [检索测试](tests/test_retrieval_optimization.py) · [调用边界测试](tests/test_query_tool_limits.py)
+3. **问答、恢复与评估。** NDJSON 返回回答、证据与执行事件。会话记录保存可展示结果，checkpoint 保存 Agent 状态。启动恢复会收尾中断的轮次，供用户重试。评估框架接收外部用例，支持检索、回放和门禁，分别检查引用编号与可选的主张级证据支持。[流式处理](src/med_evidence_agentic_rag/services/chat_stream.py) · [失败恢复](src/med_evidence_agentic_rag/services/recovery.py) · [评估入口](src/med_evidence_agentic_rag/evaluation/runner.py) · [主张评估测试](tests/test_claim_evaluation.py)
+
+仓库用于工程审阅。运行所需的模型、资料、数据库和外部服务由使用者自行配置。
 
 ## 实现概览
 
@@ -281,3 +285,15 @@ python scripts/verify_live.py smtp --allow-live --target $env:SMTP_HOST --recipi
 `effect_counts` 单独记录由接收服务或持久化状态核实的数量。邮件草稿与 SMTP 接受应使用独立名称。
 外发结果未知时将计数留空；HTTP 聊天适配器无法核实的外部副作用保持未评分。引用编号有效性衡量编号匹配，
 证据对具体主张的支持需要单独核查。词面相似度与模型评分各自保留其来源。
+
+在干净检出中可生成无外部依赖的评测样本并验证入口：
+
+~~~powershell
+python scripts/generate_synthetic_evaluation.py runtime/synthetic
+python -m med_evidence_agentic_rag.evaluation validate --dataset runtime/synthetic/cases.jsonl --results runtime/synthetic/observations.jsonl
+python -m med_evidence_agentic_rag.evaluation replay --dataset runtime/synthetic/cases.jsonl --results runtime/synthetic/observations.jsonl --output runtime/synthetic/report.json --k 1 --judge reference
+python -m med_evidence_agentic_rag.evaluation gate --report runtime/synthetic/report.json --minimum hit@1=1 --min-scored-cases hit@1=1
+python -m pytest -q tests/test_claim_evaluation.py
+~~~
+
+最后一个测试使用合成证据及模型替身，分别核验编号有效、数值矛盾、适用条件遗漏和引错出处。

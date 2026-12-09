@@ -240,6 +240,30 @@ async def list_recent_completed_turns(
         return list(reversed(list(result)))
 
 
+async def latest_document_scope(user_id: UUID, conversation_id: UUID) -> UUID | None:
+    """Read the latest resolved scope from persisted turns of the owned conversation."""
+    async with AsyncSessionLocal() as session:
+        traces = await session.stream_scalars(
+            select(ChatTurn.execution_trace)
+            .join(Conversation, Conversation.id == ChatTurn.conversation_id)
+            .where(
+                Conversation.user_id == user_id,
+                ChatTurn.conversation_id == conversation_id,
+                ChatTurn.execution_trace.is_not(None),
+            )
+            .order_by(ChatTurn.turn_number.desc())
+            .execution_options(yield_per=20)
+        )
+        try:
+            async for trace in traces:
+                for step in trace or ():
+                    if step.get("kind") == "document_scope" and step.get("document_id"):
+                        return UUID(str(step["document_id"]))
+            return None
+        finally:
+            await traces.close()
+
+
 async def list_completed_turn_evidence(
     user_id: UUID, conversation_id: UUID, turn_numbers: set[int],
 ) -> list[dict[str, object]]:
